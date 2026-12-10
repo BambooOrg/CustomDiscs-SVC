@@ -47,6 +47,7 @@ language:
       messages:
         error:
           not-holding-disc: 'First, take a disc in your hand!'
+          drm-protected: 'This link cannot be used because of DRM protection.'
         name: '<white>Disc name: <dark_aqua>{0}'
         file: '<white>Filename: <dark_aqua>{0}'
         link: '<white>Audio URL: <dark_aqua>{0}'

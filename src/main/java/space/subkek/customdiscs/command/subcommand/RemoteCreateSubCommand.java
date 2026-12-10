@@ -16,14 +16,17 @@ import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import space.subkek.customdiscs.CustomDiscs;
 import space.subkek.customdiscs.Keys;
+import space.subkek.customdiscs.LavaPlayerManagerImpl;
 import space.subkek.customdiscs.command.AbstractCommand;
 import space.subkek.customdiscs.util.LegacyUtil;
 import space.subkek.customdiscs.util.RemoteServices;
 
 import java.util.List;
+import java.util.regex.Pattern;
 
 public final class RemoteCreateSubCommand extends AbstractCommand {
   private final CustomDiscs plugin = CustomDiscs.getPlugin();
+  private static final Pattern SOUNDCLOUD_URL = Pattern.compile("https?://(?:(?:www|m)\\.)?soundcloud\\.com/\\S+|https?://on\\.soundcloud\\.com/\\S+");
 
   public RemoteCreateSubCommand() {
     super("remote");
@@ -87,6 +90,41 @@ public final class RemoteCreateSubCommand extends AbstractCommand {
       return 0;
     }
 
+    if (SOUNDCLOUD_URL.matcher(url).matches()) {
+      this.plugin.getFoliaLib().getScheduler().runAsync(task -> {
+        try {
+          final boolean isDrm = LavaPlayerManagerImpl.getInstance()
+            .soundySourceManager.isDRM(url);
+
+          this.plugin.getFoliaLib().getScheduler().runAtEntity(player, entityTask -> {
+            if (isDrm) {
+              CustomDiscs.sendMessage(player, this.plugin.getLanguage().PComponent("command.create.messages.error.drm-protected"));
+              return;
+            }
+
+            this.createDisc(player, url, customName, service);
+          });
+        } catch (Exception e) {
+          CustomDiscs.error("Failed to check SoundCloud DRM", e.getMessage());
+
+          this.plugin.getFoliaLib().getScheduler().runAtEntity(player, entityTask ->
+            CustomDiscs.sendMessage(player, this.plugin.getLanguage().PComponent("error.command.cant-perform"))
+          );
+        }
+      });
+
+      return SINGLE_SUCCESS;
+    }
+
+    this.createDisc(player, url, customName, service);
+    return SINGLE_SUCCESS;
+  }
+
+  private void createDisc(Player player, String url, String customName, RemoteServices service) {
+    if (!LegacyUtil.isMusicDiscInHand(player)) {
+      CustomDiscs.sendMessage(player, this.plugin.getLanguage().PComponent("command.create.messages.error.not-holding-disc"));
+    }
+
     final var disc = new ItemStack(player.getInventory().getItemInMainHand());
     final var meta = LegacyUtil.getItemMeta(disc);
 
@@ -114,8 +152,6 @@ public final class RemoteCreateSubCommand extends AbstractCommand {
 
     CustomDiscs.sendMessage(player, this.plugin.getLanguage().component("command.create.messages.link", url));
     CustomDiscs.sendMessage(player, this.plugin.getLanguage().component("command.create.messages.name", customName));
-
-    return SINGLE_SUCCESS;
   }
 
   @Override

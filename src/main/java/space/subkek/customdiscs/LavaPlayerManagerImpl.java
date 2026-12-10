@@ -5,12 +5,12 @@ import com.sedmelluq.discord.lavaplayer.player.AudioPlayer;
 import com.sedmelluq.discord.lavaplayer.player.AudioPlayerManager;
 import com.sedmelluq.discord.lavaplayer.player.DefaultAudioPlayerManager;
 import com.sedmelluq.discord.lavaplayer.source.local.LocalAudioSourceManager;
-import com.sedmelluq.discord.lavaplayer.source.soundcloud.SoundCloudAudioSourceManager;
 import com.sedmelluq.discord.lavaplayer.tools.FriendlyException;
 import com.sedmelluq.discord.lavaplayer.tools.Units;
 import com.sedmelluq.discord.lavaplayer.track.AudioPlaylist;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrack;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrackState;
+import com.waris4ly.soundy.SoundySourceManager;
 import de.maxhenkel.voicechat.api.ServerPlayer;
 import de.maxhenkel.voicechat.api.audiochannel.LocationalAudioChannel;
 import dev.lavalink.youtube.YoutubeAudioSourceManager;
@@ -52,6 +52,7 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
   private static LavaPlayerManagerImpl instance;
   private final CustomDiscs plugin = CustomDiscs.getPlugin();
   private final AudioPlayerManager lavaPlayerManager = new DefaultAudioPlayerManager();
+  public final SoundySourceManager soundySourceManager = new SoundySourceManager();
   private final Map<UUID, LavaPlayer> playerMap = new ConcurrentHashMap<>();
   private final File refreshTokenFile = new File(this.plugin.getDataFolder(), ".youtube-token");
   private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "LavaPlayerExecutorThread"));
@@ -76,7 +77,6 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
       new Web(),
       new MWeb(),
       new WebEmbedded(),
-      new Android(),
       new AndroidVr(),
       new AndroidMusic(),
       new Ios(),
@@ -147,8 +147,7 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
   }
 
   private void registerSoundcloud() {
-    final var source = SoundCloudAudioSourceManager.createDefault();
-    this.lavaPlayerManager.registerSourceManager(source);
+    this.lavaPlayerManager.registerSourceManager(soundySourceManager);
   }
 
   private @Nullable Consumer<HttpClientBuilder> buildProxyConfigurator() {
@@ -508,12 +507,16 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
         this.startVisualization(audioTrack);
 
         try {
-          final var start = System.currentTimeMillis();
+          long start = -1L;
           while (this.isRunning && !this.lavaPlayerThread.isInterrupted() && this.audioPlayer.getPlayingTrack() != null && audioTrack.getState() != AudioTrackState.FINISHED) {
             final var frame = this.audioPlayer.provide(20L, TimeUnit.MILLISECONDS);
             if (frame == null) {
               TimeUnit.MILLISECONDS.sleep(50);
               continue;
+            }
+
+            if (start == -1L) {
+              start = System.currentTimeMillis() - frame.getTimecode();
             }
 
             final var data = frame.getData();

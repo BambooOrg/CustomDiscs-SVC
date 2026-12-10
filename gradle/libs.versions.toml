@@ -5,8 +5,9 @@ minotaur = "2.9.0"
 
 paper-api = "1.21.6-R0.1-SNAPSHOT"
 voicechat-api = "2.6.20"
-lavaplayer = "2.2.7"
-youtube-source = "b33460b38ad13b5cd07da75e46444397cf0ea2df-SNAPSHOT"
+lavaplayer = "f09c808f7d594206ae149453970015474bbcd222-SNAPSHOT"
+youtube-source = "1.18.2"
+soundy-plugin = "1.1.1-SNAPSHOT-2"
 commons-io = "2.22.0"
 bstats = "3.2.1"
 simple-yaml = "1.8.4"
@@ -27,6 +28,7 @@ folialib = { module = "com.tcoded:FoliaLib", version.ref = "folialib" }
 
 lavaplayer = { module = "dev.arbjerg:lavaplayer", version.ref = "lavaplayer" }
 lavaplayer-youtube = { module = "dev.lavalink.youtube:common", version.ref = "youtube-source" }
+soundy-plugin = {module = "me.yiski.soundy:source", version.ref = "soundy-plugin"}
 commons-io = { module = "commons-io:commons-io", version.ref = "commons-io" }
 bstats = { module = "org.bstats:bstats-bukkit", version.ref = "bstats" }
 simple-yaml = { module = "me.carleslc:Simple-Yaml", version.ref = "simple-yaml" }

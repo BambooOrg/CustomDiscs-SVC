@@ -2,11 +2,13 @@
   "repositories": [
     "maven-central",
     "https://maven.lavalink.dev/snapshots/",
-    "https://maven.lavalink.dev/releases/"
+    "https://maven.lavalink.dev/releases/",
+    "https://repo.subkek.space/maven-public"
   ],
   "dependencies": [
     "${lavaplayer}",
     "${lavaplayer_youtube}",
+    "${soundy_plugin}",
     "${commons_io}"
   ]
 }

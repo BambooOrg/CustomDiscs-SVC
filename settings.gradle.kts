@@ -1,8 +1,17 @@
+val githubUser = providers.exec {
+    commandLine("gh", "api", "user", "--jq", ".login")
+}.standardOutput.asText.map { it.trim() }
+
+val githubToken = providers.exec {
+    commandLine("gh", "auth", "token")
+}.standardOutput.asText.map { it.trim() }
+
 @Suppress("UnstableApiUsage")
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         mavenCentral()
+        mavenLocal()
         maven("https://repo.subkek.space/maven-public") { name = "subkek" }
         maven("https://repo.papermc.io/repository/maven-public/") { name = "papermc" }
         maven("https://maven.maxhenkel.de/repository/public") { name = "maxhenkel" }

@@ -12,8 +12,7 @@ allprojects {
     apply(plugin = "java-library")
 
     group = "space.subkek"
-    version = properties["plugin_version"]!!
-
+    version = providers.gradleProperty("plugin_version").get()
     java {
         toolchain.languageVersion.set(JavaLanguageVersion.of(21))
         disableAutoTargetJvm()
@@ -33,6 +32,7 @@ dependencies {
 
     implementation(libs.lavaplayer)
     implementation(libs.lavaplayer.youtube)
+    implementation(libs.soundy.plugin)
 
     implementation(libs.commons.io)
 
@@ -40,7 +40,7 @@ dependencies {
     annotationProcessor(libs.lombok)
 }
 
-val pluginId = properties["plugin_id"]
+val pluginId = providers.gradleProperty("plugin_id").get()
 
 paper {
     name = rootProject.name
@@ -119,6 +119,7 @@ modrinth {
     versionNumber.set(version as String)
     versionType.set("release")
     gameVersions.addAll(
+        "26.3",
         "26.2",
         "26.1.2",
         "26.1.1",

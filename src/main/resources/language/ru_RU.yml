@@ -47,6 +47,7 @@ language:
       messages:
         error:
           not-holding-disc: 'Сначала возьмите диск в руку!'
+          drm-protected: 'Эту ссылку нельзя использовать из-за DRM-защиты.'
         name: '<white>Имя диска: <dark_aqua>{0}'
         file: '<white>Имя файла: <dark_aqua>{0}'
         link: '<white>Ссылка на аудио: <dark_aqua>{0}'
