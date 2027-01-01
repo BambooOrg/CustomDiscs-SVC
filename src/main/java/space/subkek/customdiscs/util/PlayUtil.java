@@ -17,13 +17,20 @@ public final class PlayUtil {
   }
 
   public static void play(final Block block, final DiscEntry disc, @Nullable final Player player) {
+    final var manager = LavaPlayerManagerImpl.getInstance();
+    if (manager.isPlaying(block)) {
+      manager.stopPlaying(block);
+    }
+
     plugin.getFoliaLib().getScheduler().runAtLocationLater(block.getLocation(), task -> {
+      final var world = block.getWorld();
+      if (world == null || !world.isChunkLoaded(block.getX() >> 4, block.getZ() >> 4)) return;
       if (block.getState() instanceof final Jukebox jukebox) {
         jukebox.stopPlaying();
       }
     }, 1);
 
-    LavaPlayerManagerImpl.getInstance().playDisc(
+    manager.playDisc(
       block,
       disc.getIdentifier(),
       plugin.getLanguage().component("now-playing", disc.getName()),
