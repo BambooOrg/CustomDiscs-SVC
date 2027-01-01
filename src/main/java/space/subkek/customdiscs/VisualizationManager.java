@@ -121,6 +121,8 @@ public final class VisualizationManager {
 
   private synchronized void tickVisualization(final ActiveVisualization visualization) {
     if (this.activeVisualizations.get(LegacyUtil.getBlockUUID(visualization.block)) != visualization) return;
+    final var world = visualization.block.getWorld();
+    if (world == null || !world.isChunkLoaded(visualization.block.getX() >> 4, visualization.block.getZ() >> 4)) return;
 
     final var mode = this.plugin.getCDConfig().getVisualizationMode();
     if (mode == VisualizationMode.PARTICLES || mode == VisualizationMode.BOTH) {

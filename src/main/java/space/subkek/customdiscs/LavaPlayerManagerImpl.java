@@ -10,6 +10,7 @@ import com.sedmelluq.discord.lavaplayer.tools.Units;
 import com.sedmelluq.discord.lavaplayer.track.AudioPlaylist;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrack;
 import com.sedmelluq.discord.lavaplayer.track.AudioTrackState;
+import com.tcoded.folialib.wrapper.task.WrappedTask;
 import com.waris4ly.soundy.SoundySourceManager;
 import de.maxhenkel.voicechat.api.ServerPlayer;
 import de.maxhenkel.voicechat.api.audiochannel.LocationalAudioChannel;
@@ -23,8 +24,11 @@ import org.apache.http.auth.AuthScope;
 import org.apache.http.auth.UsernamePasswordCredentials;
 import org.apache.http.impl.client.BasicCredentialsProvider;
 import org.apache.http.impl.client.HttpClientBuilder;
+import org.bukkit.Chunk;
+import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
+import org.bukkit.block.Jukebox;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
@@ -46,10 +50,11 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 public final class LavaPlayerManagerImpl implements LavaPlayerManager {
+  private static final long JUKEBOX_VALIDATION_PERIOD_TICKS = 20L;
   private static final Pattern PROXY_PATTERN = Pattern.compile(
     "^(?:(https?)://)?(?:(\\w+):(\\w*)@)?([a-zA-Z0-9][a-zA-Z0-9\\-_.]{0,61}|(\\d{1,3}(?:\\.\\d{1,3}){3})):(\\d{1,5})$"
   );
-  private static LavaPlayerManagerImpl instance;
+  private static volatile LavaPlayerManagerImpl instance;
   private final CustomDiscs plugin = CustomDiscs.getPlugin();
   private final AudioPlayerManager lavaPlayerManager = new DefaultAudioPlayerManager();
   public final SoundySourceManager soundySourceManager = new SoundySourceManager();
@@ -68,6 +73,10 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
 
   public static synchronized LavaPlayerManagerImpl getInstance() {
     if (instance == null) return instance = new LavaPlayerManagerImpl();
+    return instance;
+  }
+
+  public static @Nullable LavaPlayerManagerImpl getInstanceOrNull() {
     return instance;
   }
 
@@ -247,12 +256,18 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
 
   @Override
   public void play(@NotNull final Block block, @NotNull final String identifier, final Component actionbarComponent) {
-    this.playDisc(block, identifier, actionbarComponent, actionbarComponent, BlockFace.SOUTH);
+    this.startPlayback(block, identifier, actionbarComponent, actionbarComponent, BlockFace.SOUTH, false);
   }
 
   public void playDisc(@NotNull final Block block, @NotNull final String identifier,
                        final Component actionbarComponent, final Component songComponent,
                        @NotNull final BlockFace hologramFacing) {
+    this.startPlayback(block, identifier, actionbarComponent, songComponent, hologramFacing, true);
+  }
+
+  private void startPlayback(@NotNull final Block block, @NotNull final String identifier,
+                             final Component actionbarComponent, final Component songComponent,
+                             @NotNull final BlockFace hologramFacing, final boolean validateJukebox) {
     final var uuid = LegacyUtil.getBlockUUID(block);
     if (this.playerMap.containsKey(uuid)) return;
     CustomDiscs.debug("Starting LavaPlayer: {}", uuid);
@@ -278,6 +293,18 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
       this.plugin.getCDData().getJukeboxDistance(block)
     );
 
+    final var lavaPlayer = new LavaPlayer(
+      block,
+      identifier,
+      audioChannel,
+      uuid,
+      players,
+      songComponent != null ? songComponent : Component.empty(),
+      hologramFacing,
+      validateJukebox
+    );
+    if (this.playerMap.putIfAbsent(uuid, lavaPlayer) != null) return;
+
     if (actionbarComponent != null) {
       for (final var serverPlayer : players) {
         final var bukkitPlayer = (Player) serverPlayer.getPlayer();
@@ -288,29 +315,48 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
       }
     }
 
-    final var lavaPlayer = new LavaPlayer(
-      block,
-      identifier,
-      audioChannel,
-      uuid,
-      players,
-      songComponent != null ? songComponent : Component.empty(),
-      hologramFacing
-    );
-    this.playerMap.put(uuid, lavaPlayer);
-
-    lavaPlayer.lavaPlayerThread.start();
+    lavaPlayer.start();
   }
 
   @Override
   public void stopPlaying(@NotNull final Block block) {
     final var uuid = LegacyUtil.getBlockUUID(block);
-    this.stopPlaying(uuid);
+    this.stopPlaying(uuid, null);
   }
 
-  private synchronized void stopPlaying(final UUID uuid) {
+  public void stopPlayingInChunk(@NotNull final Chunk chunk) {
+    if (this.playerMap.isEmpty()) return;
+
+    final var world = chunk.getWorld();
+    final var chunkX = chunk.getX();
+    final var chunkZ = chunk.getZ();
+
+    for (final var entry : this.playerMap.entrySet()) {
+      final var lavaPlayer = entry.getValue();
+      final var block = lavaPlayer.block;
+      if (!world.equals(block.getWorld())) continue;
+      if ((block.getX() >> 4) != chunkX || (block.getZ() >> 4) != chunkZ) continue;
+
+      lavaPlayer.cancelValidationTask();
+      this.stopPlayingAsync(entry.getKey(), lavaPlayer);
+    }
+  }
+
+  public boolean hasActivePlayers() {
+    return !this.playerMap.isEmpty();
+  }
+
+  private void stopPlayingAsync(final UUID uuid, final LavaPlayer expected) {
+    if (this.plugin.isEnabled()) {
+      this.plugin.getFoliaLib().getScheduler().runAsync(task -> this.stopPlaying(uuid, expected));
+    } else {
+      this.stopPlaying(uuid, expected);
+    }
+  }
+
+  private synchronized void stopPlaying(final UUID uuid, @Nullable final LavaPlayer expected) {
     final var lavaPlayer = this.playerMap.get(uuid);
-    if (lavaPlayer != null && lavaPlayer.isRunning) {
+    if (lavaPlayer != null && (expected == null || lavaPlayer == expected) && lavaPlayer.isRunning) {
       CustomDiscs.debug("Stopping LavaPlayer: {}", uuid);
 
       final var eventFuture = new CompletableFuture<Void>();
@@ -325,11 +371,14 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
       try {
         eventFuture.get(2, TimeUnit.SECONDS);
       } catch (final ExecutionException | InterruptedException | TimeoutException e) {
+        if (e instanceof InterruptedException) {
+          Thread.currentThread().interrupt();
+        }
         CustomDiscs.error("Event timed out for LavaPlayer {}", uuid);
       }
 
       lavaPlayer.stop();
-      this.playerMap.remove(uuid);
+      this.playerMap.remove(uuid, lavaPlayer);
     } else {
       CustomDiscs.debug("LavaPlayer {} already stopped", uuid);
     }
@@ -337,7 +386,34 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
 
   @Override
   public synchronized void stopPlayingAll() {
-    Set.copyOf(this.playerMap.keySet()).forEach(this::stopPlaying);
+    Set.copyOf(this.playerMap.keySet()).forEach(uuid -> this.stopPlaying(uuid, null));
+  }
+
+  private boolean isValidJukeboxPlayback(@NotNull final Block block, @NotNull final String expectedIdentifier) {
+    final var world = block.getWorld();
+    if (world == null || !world.isChunkLoaded(block.getX() >> 4, block.getZ() >> 4)) {
+      return false;
+    }
+
+    if (block.getType() != Material.JUKEBOX) {
+      return false;
+    }
+
+    if (!(block.getState(false) instanceof final Jukebox jukebox)) {
+      return false;
+    }
+
+    if (!jukebox.hasRecord()) {
+      return false;
+    }
+
+    final var record = jukebox.getRecord();
+    if (record == null || record.getType() == Material.AIR || !LegacyUtil.isCustomDisc(record)) {
+      return false;
+    }
+
+    final var discEntry = LegacyUtil.getDiscEntry(record);
+    return discEntry != null && expectedIdentifier.equals(discEntry.getIdentifier());
   }
 
   @Override
@@ -382,14 +458,17 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
     private final Collection<ServerPlayer> playersInRangeAtStart;
     private final Component songComponent;
     private final BlockFace hologramFacing;
+    private final boolean validateJukebox;
     private final CompletableFuture<AudioTrack> trackFuture = new CompletableFuture<>();
     private final Thread lavaPlayerThread = new Thread(this::threadJob, "LavaPlayerThread");
-    private AudioPlayer audioPlayer;
+    private final AtomicReference<WrappedTask> validationTask = new AtomicReference<>();
+    private volatile AudioPlayer audioPlayer;
     private volatile boolean isRunning = true;
 
     public LavaPlayer(final Block block, final String identifier, final LocationalAudioChannel audioChannel,
                       final UUID uuid, final Collection<ServerPlayer> playersInRangeAtStart,
-                      final Component songComponent, final BlockFace hologramFacing) {
+                      final Component songComponent, final BlockFace hologramFacing,
+                      final boolean validateJukebox) {
       this.block = block;
       this.identifier = identifier;
       this.audioChannel = audioChannel;
@@ -397,16 +476,65 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
       this.playersInRangeAtStart = playersInRangeAtStart;
       this.songComponent = songComponent;
       this.hologramFacing = hologramFacing;
+      this.validateJukebox = validateJukebox;
     }
 
-    private void stop() {
+    private void start() {
+      this.startValidation();
+      this.lavaPlayerThread.start();
+    }
+
+    private synchronized void startValidation() {
+      if (!this.isRunning || !this.validateJukebox) return;
+      final var task = LavaPlayerManagerImpl.this.plugin.getFoliaLib().getScheduler().runAtLocationTimer(
+        this.block.getLocation(),
+        this::checkJukeboxState,
+        JUKEBOX_VALIDATION_PERIOD_TICKS,
+        JUKEBOX_VALIDATION_PERIOD_TICKS
+      );
+      if (!this.isRunning) {
+        task.cancel();
+        return;
+      }
+      final var previous = this.validationTask.getAndSet(task);
+      if (previous != null) {
+        previous.cancel();
+      }
+    }
+
+    private void cancelValidationTask() {
+      final var task = this.validationTask.getAndSet(null);
+      if (task != null) {
+        task.cancel();
+      }
+    }
+
+    private void checkJukeboxState() {
+      if (!this.isRunning) {
+        this.cancelValidationTask();
+        return;
+      }
+      if (LavaPlayerManagerImpl.this.isValidJukeboxPlayback(this.block, this.identifier)) {
+        return;
+      }
+      CustomDiscs.debug("Jukebox at {} is no longer playing custom disc {}, stopping LavaPlayer {}",
+        this.block.getLocation(), this.identifier, this.uuid);
+      this.cancelValidationTask();
+      LavaPlayerManagerImpl.this.stopPlayingAsync(this.uuid, this);
+    }
+
+    private synchronized void stop() {
+      if (!this.isRunning) return;
       this.isRunning = false;
+      this.cancelValidationTask();
       LavaPlayerManagerImpl.this.plugin.getVisualizationManager().stop(this.block);
 
       this.lavaPlayerThread.interrupt();
       this.trackFuture.complete(null);
-      if (this.audioPlayer != null)
-        this.audioPlayer.destroy();
+      final var player = this.audioPlayer;
+      if (player != null) {
+        player.destroy();
+      }
     }
 
     private boolean processPacket(final Block block, final byte[] data) {
@@ -418,17 +546,24 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
     }
 
     private void threadJob() {
+      var sentAudio = false;
       try {
         LavaPlayerManagerImpl.this.initFuture.join();
+        if (!this.isRunning || Thread.currentThread().isInterrupted()) return;
 
         final var event = new LavaPlayerStartPlayingEvent(this.block, this.identifier);
         LavaPlayerManagerImpl.this.plugin.getServer().getPluginManager().callEvent(event);
-        if (event.isCancelled()) {
-          if (this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(this.uuid);
+        if (event.isCancelled() || !this.isRunning) {
+          if (this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(this.uuid, this);
           return;
         }
 
-        this.audioPlayer = LavaPlayerManagerImpl.this.lavaPlayerManager.createPlayer();
+        final var createdPlayer = LavaPlayerManagerImpl.this.lavaPlayerManager.createPlayer();
+        this.audioPlayer = createdPlayer;
+        if (!this.isRunning) {
+          createdPlayer.destroy();
+          return;
+        }
 
         LavaPlayerManagerImpl.this.lavaPlayerManager.loadItem(this.identifier, new AudioLoadResultHandler() {
           @Override
@@ -455,7 +590,8 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
               final var bukkitPlayer = (Player) serverPlayer.getPlayer();
               CustomDiscs.sendMessage(bukkitPlayer, LavaPlayerManagerImpl.this.plugin.getLanguage().PComponent("error.play.no-matches"));
             }
-            if (LavaPlayer.this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(LavaPlayer.this.uuid);
+            if (LavaPlayer.this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(LavaPlayer.this.uuid, LavaPlayer.this);
+            LavaPlayer.this.trackFuture.complete(null);
           }
 
           @Override
@@ -465,7 +601,7 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
               final var bukkitPlayer = (Player) serverPlayer.getPlayer();
               CustomDiscs.sendMessage(bukkitPlayer, LavaPlayerManagerImpl.this.plugin.getLanguage().PComponent("error.play.audio-load"));
             }
-            if (LavaPlayer.this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(LavaPlayer.this.uuid);
+            if (LavaPlayer.this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(LavaPlayer.this.uuid, LavaPlayer.this);
             LavaPlayer.this.trackFuture.complete(null);
           }
         });
@@ -480,9 +616,9 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
           CustomDiscs.debug("LavaPlayer {} got interrupt while loading", this.uuid);
         }
 
-        if (audioTrack == null) {
+        if (audioTrack == null || !this.isRunning) {
           CustomDiscs.debug("LavaPlayer {} expected track is null. Stopping...", this.uuid);
-          if (this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(this.uuid);
+          if (this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(this.uuid, this);
           return;
         }
 
@@ -491,18 +627,19 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
           final var duration = audioTrack.getDuration();
           if (audioTrack.getInfo().isStream || duration <= 0L || duration == Units.DURATION_MS_UNKNOWN) {
             this.sendLocalizedError("error.play.unknown-track-length");
-            if (this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(this.uuid);
+            if (this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(this.uuid, this);
             return;
           }
           if (duration > maxTrackLengthSeconds * 1000L) {
             this.sendLocalizedError("error.play.track-too-long");
-            if (this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(this.uuid);
+            if (this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(this.uuid, this);
             return;
           }
         }
 
         final var volume = Math.round(LavaPlayerManagerImpl.this.plugin.getCDConfig().getMusicDiscVolume() * 100);
         this.audioPlayer.setVolume(volume);
+        if (!this.isRunning) return;
         this.audioPlayer.playTrack(audioTrack);
         this.startVisualization(audioTrack);
 
@@ -520,8 +657,10 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
             }
 
             final var data = frame.getData();
-            if (this.processPacket(this.block, data))
+            if (this.processPacket(this.block, data)) {
               this.audioChannel.send(frame.getData());
+              sentAudio = true;
+            }
 
             final var wait = (start + frame.getTimecode()) - System.currentTimeMillis();
             if (wait > 0) TimeUnit.MILLISECONDS.sleep(wait);
@@ -533,14 +672,24 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
           CustomDiscs.error("LavaPlayer {} got unexcepted exception: {}", e, this.uuid);
         }
 
-        if (this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(this.uuid);
+        if (this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(this.uuid, this);
       } catch (final Throwable e) {
         for (final var serverPlayer : this.playersInRangeAtStart) {
           final var bukkitPlayer = (Player) serverPlayer.getPlayer();
           CustomDiscs.sendMessage(bukkitPlayer, LavaPlayerManagerImpl.this.plugin.getLanguage().PComponent("error.play.while-playing"));
           CustomDiscs.error("LavaPlayer {} got exception: ", e, this.uuid);
         }
-        if (this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(this.uuid);
+        if (this.isRunning) LavaPlayerManagerImpl.this.stopPlaying(this.uuid, this);
+      } finally {
+        if (sentAudio && !this.audioChannel.isClosed()) {
+          this.audioChannel.flush();
+        }
+        if (!this.isRunning) {
+          final var player = this.audioPlayer;
+          if (player != null) {
+            player.destroy();
+          }
+        }
       }
     }
 
@@ -548,13 +697,15 @@ public final class LavaPlayerManagerImpl implements LavaPlayerManager {
       LavaPlayerManagerImpl.this.plugin.getFoliaLib().getScheduler().runAtLocation(
         this.block.getLocation(),
         task -> {
-          if (!this.isRunning) return;
-          LavaPlayerManagerImpl.this.plugin.getVisualizationManager().start(
-            this.block,
-            this.songComponent,
-            audioTrack,
-            this.hologramFacing
-          );
+          synchronized (this) {
+            if (!this.isRunning) return;
+            LavaPlayerManagerImpl.this.plugin.getVisualizationManager().start(
+              this.block,
+              this.songComponent,
+              audioTrack,
+              this.hologramFacing
+            );
+          }
         }
       );
     }
